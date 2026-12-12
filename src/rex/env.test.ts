@@ -28,25 +28,25 @@ import {
 
 {
   const denied = assertRexForMode("run", {});
-  assert.equal(denied.ok, false);
-  if (!denied.ok) {
+  assert.equal(denied.kind, "denied");
+  if (denied.kind === "denied") {
     assert.match(denied.message, /REX_BLOCK/);
   }
 
   const allowed = assertRexForMode("run", { REX_BLOCK: "block:1" });
-  assert.equal(allowed.ok, true);
-  if (allowed.ok) {
+  assert.equal(allowed.kind, "allowed");
+  if (allowed.kind === "allowed") {
     assert.equal(allowed.blockId, "block:1");
   }
 
   const override = assertRexForMode("run", { NUMEN_ALLOW_OUTSIDE_REX: "1" });
-  assert.equal(override.ok, true);
+  assert.equal(override.kind, "allowed");
 
   const helpOk = assertRexForMode("help", {});
-  assert.equal(helpOk.ok, true);
+  assert.equal(helpOk.kind, "allowed");
 
   const installOk = assertRexForMode("install", {});
-  assert.equal(installOk.ok, true);
+  assert.equal(installOk.kind, "allowed");
 }
 
 console.log("env.test.ts ok");

@@ -1,10 +1,6 @@
-/**
- * ACP stand-in for Rex's agent startup hooks (`rex skill setup`).
- * Injected into the first prompt of each attached session, unconditionally
- * when REX_BLOCK is present.
- */
+import type { RexBlockId } from "./env.ts";
 
-export function buildRexStartupContext(blockId: string): string {
+export function buildRexStartupContext(blockId: RexBlockId): string {
   return [
     "[numen/rex startup context]",
     `You are running inside Rex. Your terminal block id is: ${blockId}`,
@@ -14,16 +10,16 @@ export function buildRexStartupContext(blockId: string): string {
   ].join("\n");
 }
 
-export function wrapPromptWithRexContext(
-  userText: string,
-  context: string | null,
-  alreadyInjected: boolean,
-): { text: string; injected: boolean } {
-  if (!context || alreadyInjected) {
-    return { text: userText, injected: alreadyInjected };
+export function wrapPromptWithRexContext(params: {
+  userText: string;
+  context: string | null;
+  alreadyInjected: boolean;
+}): { text: string; injected: boolean } {
+  if (!params.context || params.alreadyInjected) {
+    return { text: params.userText, injected: params.alreadyInjected };
   }
   return {
-    text: `${context}\n\n${userText}`,
+    text: `${params.context}\n\n${params.userText}`,
     injected: true,
   };
 }

@@ -17,7 +17,11 @@ const baseAgent: SessionAgentSpec = {
 };
 
 {
-  const argv = buildResumeArgv(baseAgent, "sess-1", "/bin/numen");
+  const argv = buildResumeArgv({
+    agent: baseAgent,
+    sessionId: "sess-1",
+    execPath: "/bin/numen",
+  });
   assert.deepEqual(argv, [
     "/bin/numen",
     "--resume",
@@ -36,7 +40,11 @@ const baseAgent: SessionAgentSpec = {
     agentCommand: "npx",
     agentArgs: ["-y", "bridge"],
   };
-  const argv = buildResumeArgv(raw, "abc", "numen");
+  const argv = buildResumeArgv({
+    agent: raw,
+    sessionId: "abc",
+    execPath: "numen",
+  });
   assert.deepEqual(argv, [
     "numen",
     "--resume",

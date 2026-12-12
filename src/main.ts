@@ -9,7 +9,7 @@ import {
   resolveDefaultAgent,
   type NumenSettings,
 } from "./config/settings.ts";
-import { assertRexForMode } from "./rex/env.ts";
+import { assertRexForMode, type RexBlockId } from "./rex/env.ts";
 import { formatInstallReport, installRexHooks } from "./rex/install.ts";
 import { dispatchSlash, type SlashContext } from "./slash/commands.ts";
 import {
@@ -33,8 +33,7 @@ interface CliOptions {
   autoApprove: boolean;
   showThoughts: boolean;
   diagnosticsLimit: number;
-  /** Set when running inside Rex; used for ACP startup-hook injection. */
-  rexBlockId?: string;
+  rexBlockId?: RexBlockId;
 }
 
 function printUsage(): void {
@@ -233,20 +232,24 @@ async function runHeadless(options: CliOptions): Promise<void> {
   const unbindOsc7501 = bindOsc7501Status(store);
   let streamNeedsNewline = false;
 
-  const session = new SessionController(store, agentSpecFromCli(options), {
-    onAgentMessageChunk: (text) => {
-      process.stdout.write(text);
-      streamNeedsNewline = !text.endsWith("\n");
-    },
-    onToolCallLog: (line) => {
-      if (streamNeedsNewline) {
-        process.stdout.write("\n");
-        streamNeedsNewline = false;
-      }
-      process.stderr.write(`${line}\n`);
-    },
-    onAgentStderr: (chunk) => {
-      process.stderr.write(`[agent] ${chunk}`);
+  const session = new SessionController({
+    store,
+    agent: agentSpecFromCli(options),
+    hooks: {
+      onAgentMessageChunk: (text) => {
+        process.stdout.write(text);
+        streamNeedsNewline = !text.endsWith("\n");
+      },
+      onToolCallLog: (line) => {
+        if (streamNeedsNewline) {
+          process.stdout.write("\n");
+          streamNeedsNewline = false;
+        }
+        process.stderr.write(`${line}\n`);
+      },
+      onAgentStderr: (chunk) => {
+        process.stderr.write(`[agent] ${chunk}`);
+      },
     },
   });
 
@@ -280,7 +283,10 @@ async function runTui(options: CliOptions): Promise<void> {
     diagnosticsLimit: options.diagnosticsLimit,
   });
   const unbindOsc7501 = bindOsc7501Status(store);
-  const session = new SessionController(store, agentSpecFromCli(options));
+  const session = new SessionController({
+    store,
+    agent: agentSpecFromCli(options),
+  });
   let shuttingDown = false;
 
   const slashCtx = (): SlashContext => ({
@@ -339,9 +345,7 @@ async function runTui(options: CliOptions): Promise<void> {
     },
   });
 
-  void session.connect().catch(() => {
-    /* connection errors already applied to store */
-  });
+  void session.connect().catch(() => undefined);
 
   const exitCode = await app.done();
   shuttingDown = true;
@@ -368,11 +372,10 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const earlyMode = peekCliMode(argv);
 
-  // Fail closed outside Rex before agent resolution, so bare `numen` is clear.
-  let rexBlockId: string | undefined;
+  let rexBlockId: RexBlockId | undefined;
   if (earlyMode === "run") {
     const gate = assertRexForMode("run");
-    if (!gate.ok) {
+    if (gate.kind === "denied") {
       process.stderr.write(`${gate.message}\n`);
       process.exit(1);
       return;

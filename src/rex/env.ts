@@ -1,26 +1,30 @@
-/**
- * Rex presence for numen. Inside a Rex terminal block, Rex sets REX_BLOCK.
- * Outside Rex, interactive/agent modes must exit.
- */
-
 type EnvMap = Record<string, string | undefined>;
 
-export function readRexBlock(env: EnvMap = process.env): string | undefined {
+export type RexBlockId = string & { readonly __brand: "RexBlockId" };
+
+export type RexGateMode = "run" | "list" | "help" | "install";
+
+export type RexGateResult =
+  | { kind: "allowed"; blockId?: RexBlockId }
+  | { kind: "denied"; message: string };
+
+function isRexBlockId(value: string): value is RexBlockId {
+  return value.length > 0 && value === value.trim();
+}
+
+export function readRexBlock(env: EnvMap = process.env): RexBlockId | undefined {
   const value = env["REX_BLOCK"];
   if (typeof value !== "string") {
     return undefined;
   }
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return isRexBlockId(trimmed) ? trimmed : undefined;
 }
 
 export function allowOutsideRex(env: EnvMap = process.env): boolean {
   return env["NUMEN_ALLOW_OUTSIDE_REX"] === "1";
 }
 
-export type RexGateMode = "run" | "list" | "help" | "install";
-
-/** Modes that work without Rex (no agent session). */
 export function modeRequiresRex(mode: RexGateMode): boolean {
   return mode === "run";
 }
@@ -28,19 +32,19 @@ export function modeRequiresRex(mode: RexGateMode): boolean {
 export function assertRexForMode(
   mode: RexGateMode,
   env: EnvMap = process.env,
-): { ok: true; blockId?: string } | { ok: false; message: string } {
+): RexGateResult {
   if (!modeRequiresRex(mode)) {
-    return { ok: true, blockId: readRexBlock(env) };
+    return { kind: "allowed", blockId: readRexBlock(env) };
   }
   if (allowOutsideRex(env)) {
-    return { ok: true, blockId: readRexBlock(env) };
+    return { kind: "allowed", blockId: readRexBlock(env) };
   }
   const blockId = readRexBlock(env);
   if (blockId) {
-    return { ok: true, blockId };
+    return { kind: "allowed", blockId };
   }
   return {
-    ok: false,
+    kind: "denied",
     message:
       "numen only runs inside Rex (REX_BLOCK is unset).\n" +
       "Open a Rex terminal and run numen there, or run: numen install",

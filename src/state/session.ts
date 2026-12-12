@@ -9,12 +9,15 @@ import type {
   RequestPermissionResponse,
 } from "../acp/types.ts";
 import { resolveNamedAgent } from "../config/agents.ts";
+import type { RexBlockId } from "../rex/env.ts";
 import { Osc7577Reporter } from "../rex/osc7577.ts";
 import {
   buildRexStartupContext,
   wrapPromptWithRexContext,
 } from "../rex/startupContext.ts";
 import type { AppStore } from "./store.ts";
+
+export type SessionId = string & { readonly __brand: "SessionId" };
 
 export interface SessionAgentSpec {
   displayName: string;
@@ -25,31 +28,35 @@ export interface SessionAgentSpec {
   autoApprove: boolean;
   presetName?: string;
   presetExtraArgs: string[];
-  rexBlockId?: string;
+  rexBlockId?: RexBlockId;
 }
 
 export interface SessionControllerHooks {
-  /** Headless: stream assistant text to stdout. */
   onAgentMessageChunk?: (text: string) => void;
-  /** Headless: log tool lines to stderr. */
   onToolCallLog?: (line: string) => void;
-  /** Extra stderr sink (defaults to store diagnostics only). */
   onAgentStderr?: (chunk: string) => void;
 }
 
-/**
- * Owns ACP connection lifecycle: client, sessionId, permission Promise,
- * OSC 7577 resume, and Rex startup-context injection. AppStore is display-only.
- */
+type ConnectionState =
+  | { kind: "disconnected" }
+  | {
+      kind: "connected";
+      client: AcpClient;
+      sessionId: SessionId;
+      init: AcpInitializeResult;
+      authMethods: AcpAuthMethod[];
+    };
+
+function isSessionId(value: string): value is SessionId {
+  return value.length > 0;
+}
+
 export class SessionController {
   private readonly store: AppStore;
   private readonly hooks: SessionControllerHooks;
   private readonly osc7577: Osc7577Reporter;
   private agent: SessionAgentSpec;
-  private client: AcpClient | null = null;
-  private sessionId = "";
-  private authMethods: AcpAuthMethod[] = [];
-  private init: AcpInitializeResult | null = null;
+  private connection: ConnectionState = { kind: "disconnected" };
   private pendingResolver:
     | ((response: RequestPermissionResponse) => void)
     | null = null;
@@ -57,18 +64,21 @@ export class SessionController {
   private rexContextInjected = false;
   private readonly rexStartupContext: string | null;
 
-  constructor(
-    store: AppStore,
-    agent: SessionAgentSpec,
-    hooks: SessionControllerHooks = {},
-    osc7577: Osc7577Reporter = new Osc7577Reporter(),
-  ) {
-    this.store = store;
-    this.agent = { ...agent, presetExtraArgs: [...agent.presetExtraArgs] };
-    this.hooks = hooks;
-    this.osc7577 = osc7577;
-    this.rexStartupContext = agent.rexBlockId
-      ? buildRexStartupContext(agent.rexBlockId)
+  constructor(params: {
+    store: AppStore;
+    agent: SessionAgentSpec;
+    hooks?: SessionControllerHooks;
+    osc7577?: Osc7577Reporter;
+  }) {
+    this.store = params.store;
+    this.agent = {
+      ...params.agent,
+      presetExtraArgs: [...params.agent.presetExtraArgs],
+    };
+    this.hooks = params.hooks ?? {};
+    this.osc7577 = params.osc7577 ?? new Osc7577Reporter();
+    this.rexStartupContext = params.agent.rexBlockId
+      ? buildRexStartupContext(params.agent.rexBlockId)
       : null;
   }
 
@@ -81,7 +91,7 @@ export class SessionController {
   }
 
   get connected(): boolean {
-    return this.client !== null && this.sessionId.length > 0;
+    return this.connection.kind === "connected";
   }
 
   async connect(): Promise<void> {
@@ -135,7 +145,6 @@ export class SessionController {
     try {
       const init = await client.initialize();
       authMethods = init.authMethods;
-      this.authMethods = authMethods;
       this.store.setAuthMethods(authMethods);
 
       const session =
@@ -146,20 +155,29 @@ export class SessionController {
             )
           : await client.newSession(this.agent.cwd);
 
-      this.client = client;
-      this.sessionId = session.sessionId;
-      this.init = init;
+      if (!isSessionId(session.sessionId)) {
+        throw new Error("session response missing sessionId");
+      }
+
+      this.connection = {
+        kind: "connected",
+        client,
+        sessionId: session.sessionId,
+        init,
+        authMethods,
+      };
       this.store.setConfigOptions(session.configOptions);
       this.store.setConnected(init.agentName, session.sessionId);
       this.osc7577.reportResume(
-        buildResumeArgv(this.agent, session.sessionId),
+        buildResumeArgv({
+          agent: this.agent,
+          sessionId: session.sessionId,
+        }),
         this.agent.cwd,
       );
     } catch (err) {
       client.close();
-      this.client = null;
-      this.sessionId = "";
-      this.init = null;
+      this.connection = { kind: "disconnected" };
       if (!this.shuttingDown) {
         this.applyConnectionError(err, authMethods);
       }
@@ -196,7 +214,8 @@ export class SessionController {
   }
 
   async authenticate(methodId?: string): Promise<void> {
-    if (!this.client || !this.init) {
+    let connection = this.connection;
+    if (connection.kind !== "connected") {
       this.store.pushNotice("Not connected — retrying connection first", "info");
       this.store.beginReconnect(this.agent.displayName);
       try {
@@ -204,13 +223,14 @@ export class SessionController {
       } catch {
         return;
       }
-      if (!this.client || !this.init) return;
+      connection = this.connection;
+      if (connection.kind !== "connected") return;
     }
 
-    const methods = this.authMethods;
+    const { client, init, authMethods } = connection;
     const chosen =
-      (methodId ? methods.find((m) => m.id === methodId) : undefined) ??
-      methods[0];
+      (methodId ? authMethods.find((m) => m.id === methodId) : undefined) ??
+      authMethods[0];
     if (!chosen) {
       this.store.pushNotice(
         "No auth methods advertised by the agent. Fix credentials outside numen, then /login.",
@@ -225,41 +245,54 @@ export class SessionController {
     this.rexContextInjected = false;
 
     try {
-      await this.client.authenticate(chosen.id);
+      await client.authenticate(chosen.id);
       const next =
-        this.agent.resumeSessionId && this.init.canLoadSession
-          ? await this.client.loadSession(
+        this.agent.resumeSessionId && init.canLoadSession
+          ? await client.loadSession(
               this.agent.resumeSessionId,
               this.agent.cwd,
             )
-          : await this.client.newSession(this.agent.cwd);
-      this.sessionId = next.sessionId;
+          : await client.newSession(this.agent.cwd);
+      if (!isSessionId(next.sessionId)) {
+        throw new Error("session response missing sessionId");
+      }
+      this.connection = {
+        kind: "connected",
+        client,
+        sessionId: next.sessionId,
+        init,
+        authMethods,
+      };
       this.store.setConfigOptions(next.configOptions);
-      this.store.setConnected(this.init.agentName, next.sessionId);
+      this.store.setConnected(init.agentName, next.sessionId);
       this.osc7577.reportResume(
-        buildResumeArgv(this.agent, next.sessionId),
+        buildResumeArgv({
+          agent: this.agent,
+          sessionId: next.sessionId,
+        }),
         this.agent.cwd,
       );
       this.store.pushNotice("Authenticated", "success");
     } catch (err) {
-      this.applyConnectionError(err, methods);
+      this.applyConnectionError(err, authMethods);
     }
   }
 
   async prompt(text: string): Promise<{ stopReason: string }> {
-    if (!this.client || !this.sessionId) {
+    if (this.connection.kind !== "connected") {
       this.store.pushNotice("Not connected yet", "error");
       throw new Error("Not connected");
     }
-    const wrapped = wrapPromptWithRexContext(
-      text,
-      this.rexStartupContext,
-      this.rexContextInjected,
-    );
+    const { client, sessionId } = this.connection;
+    const wrapped = wrapPromptWithRexContext({
+      userText: text,
+      context: this.rexStartupContext,
+      alreadyInjected: this.rexContextInjected,
+    });
     this.rexContextInjected = wrapped.injected;
     this.store.startTurn(text);
     try {
-      const result = await this.client.prompt(this.sessionId, wrapped.text);
+      const result = await client.prompt(sessionId, wrapped.text);
       this.store.finishTurn(result.stopReason);
       return result;
     } catch (err) {
@@ -270,23 +303,20 @@ export class SessionController {
     }
   }
 
-  /** Fire-and-forget prompt for the TUI. */
   sendPrompt(text: string): void {
-    void this.prompt(text).catch(() => {
-      /* errors already applied to store */
-    });
+    void this.prompt(text).catch(() => undefined);
   }
 
   async setConfigOption(
     configId: string,
     value: string | boolean,
   ): Promise<void> {
-    if (!this.client || !this.sessionId) {
+    if (this.connection.kind !== "connected") {
       this.store.pushNotice("Not connected", "error");
       return;
     }
-    const next = await this.client.setConfigOption(
-      this.sessionId,
+    const next = await this.connection.client.setConfigOption(
+      this.connection.sessionId,
       configId,
       value,
     );
@@ -295,8 +325,8 @@ export class SessionController {
 
   cancel(): void {
     this.resolvePermission(null);
-    if (this.client && this.sessionId) {
-      this.client.cancel(this.sessionId);
+    if (this.connection.kind === "connected") {
+      this.connection.client.cancel(this.connection.sessionId);
       this.store.setCancelled();
     }
   }
@@ -324,12 +354,10 @@ export class SessionController {
   }
 
   private closeClientOnly(): void {
-    if (this.client) {
-      this.client.close();
+    if (this.connection.kind === "connected") {
+      this.connection.client.close();
     }
-    this.client = null;
-    this.sessionId = "";
-    this.init = null;
+    this.connection = { kind: "disconnected" };
   }
 
   private async handlePermission(
@@ -366,11 +394,13 @@ export class SessionController {
   }
 }
 
-export function buildResumeArgv(
-  agent: SessionAgentSpec,
-  sessionId: string,
-  execPath: string = process.argv[0] ?? "numen",
-): string[] {
+export function buildResumeArgv(params: {
+  agent: SessionAgentSpec;
+  sessionId: SessionId | string;
+  execPath?: string;
+}): string[] {
+  const execPath = params.execPath ?? process.argv[0] ?? "numen";
+  const { agent, sessionId } = params;
   const argv: string[] = [
     execPath,
     "--resume",
@@ -432,7 +462,7 @@ export function agentSpecFromCli(options: {
   autoApprove: boolean;
   presetName?: string;
   presetExtraArgs: string[];
-  rexBlockId?: string;
+  rexBlockId?: RexBlockId;
 }): SessionAgentSpec {
   return {
     displayName: options.displayName,
