@@ -7,7 +7,7 @@
     "build": "scriptc build src/main.ts -o numen",
     "coverage": "scriptc coverage src/main.ts",
     "start": "./numen",
-    "test": "node --experimental-strip-types src/slash/match.test.ts && node --experimental-strip-types src/slash/commands.test.ts && node --experimental-strip-types src/state/store.test.ts",
+    "test": "node --experimental-strip-types src/slash/match.test.ts && node --experimental-strip-types src/slash/commands.test.ts && node --experimental-strip-types src/state/store.test.ts && node --experimental-strip-types src/state/session.test.ts && node --experimental-strip-types src/rex/env.test.ts && node --experimental-strip-types src/rex/startupContext.test.ts && node --experimental-strip-types src/rex/install.test.ts",
     "format": "bun fmt ."
   },
   "dependencies": {
