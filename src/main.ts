@@ -19,15 +19,21 @@ import {
   resolveDefaultAgent,
   type NumenSettings,
 } from "./config/settings.ts";
+import { assertRexForMode } from "./rex/env.ts";
+import { formatInstallReport, installRexHooks } from "./rex/install.ts";
 import { Osc7501Reporter } from "./rex/osc7501.ts";
 import { Osc7577Reporter } from "./rex/osc7577.ts";
+import {
+  buildRexStartupContext,
+  wrapPromptWithRexContext,
+} from "./rex/startupContext.ts";
 import { dispatchSlash, type SlashContext } from "./slash/commands.ts";
 import { bindOsc7501Status } from "./state/status.ts";
 import { AppStore } from "./state/store.ts";
 import { startChatApp } from "./ui/app.ts";
 
 interface CliOptions {
-  mode: "run" | "list" | "help";
+  mode: "run" | "list" | "help" | "install";
   presetName?: string;
   presetExtraArgs: string[];
   displayName: string;
@@ -39,6 +45,8 @@ interface CliOptions {
   autoApprove: boolean;
   showThoughts: boolean;
   diagnosticsLimit: number;
+  /** Set when running inside Rex; used for ACP startup-hook injection. */
+  rexBlockId?: string;
 }
 
 function printUsage(): void {
@@ -48,7 +56,9 @@ function printUsage(): void {
       "  numen [options] [<agent>] [-- <extra-args...>]",
       "  numen [options] -- <agent-cmd> [agent-args...]",
       "  numen list",
+      "  numen install",
       "",
+      "numen only runs inside Rex (requires REX_BLOCK), except list/help/install.",
       "With no agent name, uses defaultAgent / defaultProvider from config.",
       "Built-in agents: claude, codex, agy, grok, amp, opencode, gemini",
       `Config: ${configFilePath()}`,
@@ -59,6 +69,7 @@ function printUsage(): void {
       "  --resume <id>      Resume an existing ACP session via session/load",
       "  --auto-approve     Auto-select the first allow option on permission requests",
       "  --list             List built-in and configured ACP agents",
+      "  --install          Inject numen into Rex (resume.trust, action, boot hook)",
       "  -h, --help         Show this help",
       "",
       "In the TUI, type / for slash commands (/help, /provider, /model, /skills, …).",
@@ -118,6 +129,19 @@ function parseCli(argv: string[], settings: NumenSettings): CliOptions {
     if (arg === "--list" || (arg === "list" && !presetName && i === 0)) {
       return {
         mode: "list",
+        presetExtraArgs: [],
+        displayName: "",
+        agentCommand: "",
+        agentArgs: [],
+        cwd,
+        autoApprove,
+        showThoughts: settings.showThoughts !== false,
+        diagnosticsLimit: settings.diagnosticsLimit ?? 40,
+      };
+    }
+    if (arg === "--install" || (arg === "install" && !presetName && i === 0)) {
+      return {
+        mode: "install",
         presetExtraArgs: [],
         displayName: "",
         agentCommand: "",
@@ -359,7 +383,15 @@ async function runHeadless(options: CliOptions): Promise<void> {
     if (options.prompt !== undefined) {
       lastAssistantText = "";
       osc.report({ state: "working", msg: "Thinking..." });
-      const result = await client.prompt(sessionId, options.prompt);
+      const rexContext = options.rexBlockId
+        ? buildRexStartupContext(options.rexBlockId)
+        : null;
+      const wrapped = wrapPromptWithRexContext(
+        options.prompt,
+        rexContext,
+        false,
+      );
+      const result = await client.prompt(sessionId, wrapped.text);
       if (streamNeedsNewline) {
         process.stdout.write("\n");
         streamNeedsNewline = false;
@@ -476,6 +508,10 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
   let pendingResolver: ((response: RequestPermissionResponse) => void) | null =
     null;
   let providerName = options.presetName ?? options.displayName;
+  let rexContextInjected = false;
+  const rexStartupContext = options.rexBlockId
+    ? buildRexStartupContext(options.rexBlockId)
+    : null;
 
   const resolvePendingPermission = (optionId: string | null): void => {
     const resolver = pendingResolver;
@@ -561,6 +597,7 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
       resumeSessionId: undefined,
     };
     store.beginReconnect(resolved.displayName);
+    rexContextInjected = false;
     await attachSession();
   };
 
@@ -585,6 +622,7 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
     store.pushNotice(`Authenticating via ${chosen.name}...`, "info");
     store.clearError();
     store.beginReconnect(options.displayName);
+    rexContextInjected = false;
     try {
       await session.client.authenticate(chosen.id);
       const next =
@@ -621,8 +659,14 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
       return;
     }
     const active = session;
+    const wrapped = wrapPromptWithRexContext(
+      text,
+      rexStartupContext,
+      rexContextInjected,
+    );
+    rexContextInjected = wrapped.injected;
     store.startTurn(text);
-    active.client.prompt(active.sessionId, text).then(
+    active.client.prompt(active.sessionId, wrapped.text).then(
       (result) => {
         store.finishTurn(result.stopReason);
       },
@@ -719,11 +763,37 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
   }
 }
 
+function peekCliMode(argv: string[]): CliOptions["mode"] {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? "";
+    if (arg === "--") break;
+    if (arg === "-h" || arg === "--help") return "help";
+    if (arg === "--list" || (arg === "list" && i === 0)) return "list";
+    if (arg === "--install" || (arg === "install" && i === 0)) return "install";
+  }
+  return "run";
+}
+
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const earlyMode = peekCliMode(argv);
+
+  // Fail closed outside Rex before agent resolution, so bare `numen` is clear.
+  let rexBlockId: string | undefined;
+  if (earlyMode === "run") {
+    const gate = assertRexForMode("run");
+    if (!gate.ok) {
+      process.stderr.write(`${gate.message}\n`);
+      process.exit(1);
+      return;
+    }
+    rexBlockId = gate.blockId;
+  }
+
   const settings = loadSettings();
   let options: CliOptions;
   try {
-    options = parseCli(process.argv.slice(2), settings);
+    options = parseCli(argv, settings);
   } catch (err) {
     process.stderr.write(
       `Error: ${err instanceof Error ? err.message : String(err)}\n\n`,
@@ -740,6 +810,14 @@ async function main(): Promise<void> {
     printAgentList();
     return;
   }
+  if (options.mode === "install") {
+    const report = formatInstallReport(installRexHooks());
+    process.stdout.write(report);
+    return;
+  }
+
+  options = { ...options, rexBlockId };
+
   if (options.prompt !== undefined) {
     await runHeadless(options);
   } else {

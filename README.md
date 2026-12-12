@@ -9,14 +9,20 @@ Launching Rex is launching an ADE.
 ```sh
 bun install
 bun run build   # writes ./numen via scriptc
+# Melt into Rex (resume.trust, palette action, session boot hook):
+./numen install
+rex config reload
+rex do --all ~/.config/rex/numen-boot.lua   # open ADE on new sessions
 # or for development:
 bun run dev -- claude
 ```
 
+`numen` only runs inside Rex (`REX_BLOCK`). Outside Rex it exits (except `list` / `help` / `install`). For local tests set `NUMEN_ALLOW_OUTSIDE_REX=1`.
+
 ## Usage
 
 ```sh
-# Start with the configured default provider
+# Start with the configured default provider (inside Rex)
 numen
 
 # Or name a harness
@@ -29,10 +35,14 @@ numen --prompt "summarize this repo" claude
 
 # List providers (* marks the default)
 numen list
+
+# Inject Rex melt-in (safe to re-run)
+numen install
 ```
 
 `numen` opens a Claude Code-like TUI inside a Rex block.  
-The actual agent runs as a normal process; the TUI just talks to it over ACP.
+The actual agent runs as a normal process; the TUI just talks to it over ACP.  
+On the first prompt of each session it injects Rex startup context (`REX_BLOCK`) so the agent knows its pane without `rex skill setup`.
 
 ### Config (`~/.config/numen/config.json`)
 
@@ -73,6 +83,9 @@ Skills are discovered from Fx-compatible paths: `.fx/skills`, `.agents/skills`, 
 
 ## What it does
 
+- Runs only inside Rex; exits when `REX_BLOCK` is missing
+- Injects Rex startup context into the ACP session (hook equivalent)
+- `numen install` writes Rex Lua: `resume.trust.numen`, `numen.open`, session boot listener
 - Chat UI in the terminal (thoughts, wrapped prompts, tool results)
 - Permission prompts in the TUI (and reports `blocked` via OSC 7501)
 - Interactive auth recovery (`/login`, `a`, or method hotkeys)
