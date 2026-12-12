@@ -64,26 +64,32 @@ export function handleSlashPaletteKey(
   key: Key,
   matchCount: number,
   selectedIndex: number,
-  onMove: (nextIndex: number) => void,
-  onAccept: () => void,
-  onCancel: () => void,
+  handlers: {
+    onMove: (nextIndex: number) => void;
+    onCompleteIntoDraft: () => void;
+    onRunSelected: () => void;
+    onCancel: () => void;
+  },
 ): boolean {
   if (matchCount <= 0) return false;
   if (matchesShortcut(key, "escape")) {
-    onCancel();
+    handlers.onCancel();
     return true;
   }
-  if (matchesShortcut(key, "tab") || matchesShortcut(key, "enter")) {
-    // Enter is also submit — callers decide whether to accept into draft or run.
-    onAccept();
+  if (matchesShortcut(key, "tab")) {
+    handlers.onCompleteIntoDraft();
+    return true;
+  }
+  if (matchesShortcut(key, "enter")) {
+    handlers.onRunSelected();
     return true;
   }
   if (matchesShortcut(key, "up") || matchesShortcut(key, "ctrl+p")) {
-    onMove(Math.max(0, selectedIndex - 1));
+    handlers.onMove(Math.max(0, selectedIndex - 1));
     return true;
   }
   if (matchesShortcut(key, "down") || matchesShortcut(key, "ctrl+n")) {
-    onMove(Math.min(matchCount - 1, selectedIndex + 1));
+    handlers.onMove(Math.min(matchCount - 1, selectedIndex + 1));
     return true;
   }
   return false;

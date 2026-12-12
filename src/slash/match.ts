@@ -1,12 +1,19 @@
-/**
- * Fx-style command matching: case-insensitive, by words, and by letters in order.
- * Exact names first, then prefix matches, then subsequence matches.
- */
-
 export interface RankedMatch<T> {
   item: T;
   score: number;
 }
+
+const SCORE = {
+  emptyQuery: 0,
+  exact: 0,
+  prefix: 1,
+  wordPrefix: 2,
+  subsequenceBase: 10,
+  description: 50,
+} as const;
+
+/** Strong prefix/word hits that may auto-dispatch a local slash command. */
+export const STRONG_SLASH_MATCH_MAX = SCORE.wordPrefix;
 
 function normalize(text: string): string {
   return text.trim().toLowerCase();
@@ -47,29 +54,29 @@ export function rankSlashMatches<T>(
     const name = normalize(getText(item));
     const extra = getExtra ? normalize(getExtra(item)) : "";
     if (q.length === 0) {
-      ranked.push({ item, score: 0 });
+      ranked.push({ item, score: SCORE.emptyQuery });
       continue;
     }
     if (name === q) {
-      ranked.push({ item, score: 0 });
+      ranked.push({ item, score: SCORE.exact });
       continue;
     }
     if (name.startsWith(q)) {
-      ranked.push({ item, score: 1 });
+      ranked.push({ item, score: SCORE.prefix });
       continue;
     }
     const words = name.split(/[^a-z0-9]+/).filter(Boolean);
     if (words.some((w) => w.startsWith(q))) {
-      ranked.push({ item, score: 2 });
+      ranked.push({ item, score: SCORE.wordPrefix });
       continue;
     }
     const sub = subsequenceScore(name, q);
     if (sub !== null) {
-      ranked.push({ item, score: 10 + sub });
+      ranked.push({ item, score: SCORE.subsequenceBase + sub });
       continue;
     }
     if (extra.includes(q)) {
-      ranked.push({ item, score: 50 });
+      ranked.push({ item, score: SCORE.description });
     }
   }
 

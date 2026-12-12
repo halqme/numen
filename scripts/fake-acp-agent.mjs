@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-/**
- * Minimal ACP stdio agent for smoke tests.
- * Speaks newline-delimited JSON-RPC on stdout.
- */
 import { createInterface } from "node:readline";
 
 let nextNotify = 1;

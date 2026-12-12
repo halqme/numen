@@ -18,7 +18,7 @@ import {
 } from "../config/settings.ts";
 import type { ParsedConfigOption } from "../acp/types.ts";
 import type { AppStore } from "../state/store.ts";
-import { rankSlashMatches } from "./match.ts";
+import { rankSlashMatches, STRONG_SLASH_MATCH_MAX } from "./match.ts";
 
 export type SlashSource = "local" | "agent";
 
@@ -181,16 +181,19 @@ export function allSlashCommands(store: AppStore): SlashCommandDef[] {
   return cmds;
 }
 
+function slashPaletteQuery(draft: string): string | null {
+  if (!draft.startsWith("/")) return null;
+  const body = draft.slice(1);
+  if (/\s/.test(body)) return null;
+  return body;
+}
+
 export function filterSlashCommands(
   store: AppStore,
   draft: string,
 ): SlashCommandDef[] {
-  if (!draft.startsWith("/")) return [];
-  const body = draft.slice(1);
-  const space = body.search(/\s/);
-  // After a completed command name + space, hide the palette (args mode).
-  if (space !== -1) return [];
-  const query = body;
+  const query = slashPaletteQuery(draft);
+  if (query === null) return [];
   const ranked = rankSlashMatches(
     allSlashCommands(store),
     query,
@@ -198,6 +201,34 @@ export function filterSlashCommands(
     (c) => `${c.description} ${(c.aliases ?? []).join(" ")}`,
   );
   return ranked.map((r) => r.item);
+}
+
+function findLocalCommandByNameOrAlias(
+  head: string,
+): (typeof LOCAL_COMMANDS)[number] | undefined {
+  return LOCAL_COMMANDS.find(
+    (c) =>
+      c.name === head ||
+      ("aliases" in c &&
+        c.aliases?.some((a) => a.toLowerCase() === head) === true),
+  );
+}
+
+function resolveFuzzyLocalCommand(
+  head: string,
+): (typeof LOCAL_COMMANDS)[number] | undefined {
+  const fuzzy = rankSlashMatches(
+    LOCAL_COMMANDS,
+    head,
+    (c) => c.name,
+    (c) => ("aliases" in c ? (c.aliases ?? []).join(" ") : ""),
+  );
+  const top = fuzzy[0];
+  if (!top) return undefined;
+  if (fuzzy.length === 1 || top.score <= STRONG_SLASH_MATCH_MAX) {
+    return top.item;
+  }
+  return undefined;
 }
 
 function findConfigOption(
@@ -276,13 +307,7 @@ export async function dispatchSlash(
   const args = parts.slice(1);
   const argText = without.slice(head.length).trim();
 
-  const local = LOCAL_COMMANDS.find(
-    (c) =>
-      c.name === head ||
-      ("aliases" in c &&
-        c.aliases?.some((a) => a.toLowerCase() === head) === true),
-  );
-
+  const local = findLocalCommandByNameOrAlias(head);
   if (local) {
     return await runLocalCommand(local.name, args, argText, ctx);
   }
@@ -294,16 +319,9 @@ export async function dispatchSlash(
     return { kind: "forward", text: trimmed };
   }
 
-  // Fuzzy: if unique local match, run it
-  const fuzzy = rankSlashMatches(
-    LOCAL_COMMANDS,
-    head,
-    (c) => c.name,
-    (c) => ("aliases" in c ? (c.aliases ?? []).join(" ") : ""),
-  );
-  const top = fuzzy[0];
-  if (top && (fuzzy.length === 1 || top.score <= 2)) {
-    return await runLocalCommand(top.item.name, args, argText, ctx);
+  const fuzzyLocal = resolveFuzzyLocalCommand(head);
+  if (fuzzyLocal) {
+    return await runLocalCommand(fuzzyLocal.name, args, argText, ctx);
   }
 
   ctx.store.pushNotice(

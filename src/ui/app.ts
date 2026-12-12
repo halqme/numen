@@ -371,24 +371,30 @@ export function startChatApp(
 
       const slashHits = filterSlashCommands(store, store.state.draft);
       if (slashHits.length > 0) {
+        const selected =
+          slashHits[
+            Math.min(store.state.slashSelectedIndex, slashHits.length - 1)
+          ];
         const handled = handleSlashPaletteKey(
           key,
           slashHits.length,
           store.state.slashSelectedIndex,
-          (next) => store.setSlashSelectedIndex(next),
-          () => {
-            const selected =
-              slashHits[
-                Math.min(store.state.slashSelectedIndex, slashHits.length - 1)
-              ];
-            if (!selected) return;
-            if (matchesShortcut(key, "enter") && !selected.argHint) {
+          {
+            onMove: (next) => store.setSlashSelectedIndex(next),
+            onCompleteIntoDraft: () => {
+              if (!selected) return;
+              store.setDraft(completeSlashDraft(store.state.draft, selected));
+            },
+            onRunSelected: () => {
+              if (!selected) return;
+              if (selected.argHint) {
+                store.setDraft(completeSlashDraft(store.state.draft, selected));
+                return;
+              }
               callbacks.onSubmitPrompt(`/${selected.name}`);
-              return;
-            }
-            store.setDraft(completeSlashDraft(store.state.draft, selected));
+            },
+            onCancel: () => store.setDraft(""),
           },
-          () => store.setDraft(""),
         );
         if (handled) {
           return true;

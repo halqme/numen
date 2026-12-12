@@ -261,7 +261,12 @@ export function discoverAgentsMd(cwd: string): AgentsMdFile[] {
     });
   }
 
-  // Walk parents until home (exclusive), collecting nested AGENTS.md for awareness.
+  files.push(...collectParentAgentsMd(absCwd, home));
+  return files;
+}
+
+function collectParentAgentsMd(absCwd: string, home: string): AgentsMdFile[] {
+  const files: AgentsMdFile[] = [];
   let dir = absCwd;
   const stopAt = dirname(home);
   while (dir !== home && dir !== stopAt && dir !== dirname(dir)) {
@@ -282,7 +287,6 @@ export function discoverAgentsMd(cwd: string): AgentsMdFile[] {
     if (!dir.startsWith(home)) break;
     dir = dirname(dir);
   }
-
   return files;
 }
 

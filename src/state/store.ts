@@ -385,7 +385,6 @@ export class AppStore {
       changed = true;
     }
     if (changed) {
-      // Always emit so connecting/idle views can show live agent stderr.
       this.emit();
     }
   }
