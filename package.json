@@ -1,0 +1,22 @@
+{
+  "name": "numen",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node src/main.ts",
+    "build": "scriptc build src/main.ts -o numen",
+    "coverage": "scriptc coverage src/main.ts",
+    "start": "./numen",
+    "format": "bun fmt ."
+  },
+  "dependencies": {
+    "tui": "latest"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "^2.14.0",
+    "scriptc": "latest"
+  },
+  "trustedDependencies": [
+    "scriptc"
+  ]
+}
