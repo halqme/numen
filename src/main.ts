@@ -384,6 +384,13 @@ type SessionHandle = {
   init: AcpInitializeResult;
 };
 
+function closeSessionHandle(handle: SessionHandle | null): void {
+  if (!handle) {
+    return;
+  }
+  handle.client.close();
+}
+
 async function connectAgent(params: {
   options: CliOptions;
   store: AppStore;
@@ -541,7 +548,7 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
     }
     resolvePendingPermission(null);
     osc7577.clear();
-    session?.client.close();
+    closeSessionHandle(session);
     session = null;
     providerName = resolved.displayName;
     options = {
@@ -695,7 +702,7 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
       shuttingDown = true;
       resolvePendingPermission(null);
       osc7577.clear();
-      session?.client.close();
+      closeSessionHandle(session);
     },
   });
 
@@ -706,7 +713,7 @@ async function runTui(initialOptions: CliOptions): Promise<void> {
   resolvePendingPermission(null);
   osc7577.clear();
   unbindOsc7501();
-  session?.client.close();
+  closeSessionHandle(session);
   if (exitCode !== 0 && exitCode !== 130) {
     process.exitCode = exitCode;
   }
