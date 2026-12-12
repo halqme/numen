@@ -47,7 +47,7 @@ type ConnectionState =
       authMethods: AcpAuthMethod[];
     };
 
-function isSessionId(value: string): value is SessionId {
+export function isSessionId(value: string): value is SessionId {
   return value.length > 0;
 }
 
@@ -396,7 +396,7 @@ export class SessionController {
 
 export function buildResumeArgv(params: {
   agent: SessionAgentSpec;
-  sessionId: SessionId | string;
+  sessionId: SessionId;
   execPath?: string;
 }): string[] {
   const execPath = params.execPath ?? process.argv[0] ?? "numen";

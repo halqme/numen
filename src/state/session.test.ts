@@ -3,8 +3,15 @@ import { JsonRpcError } from "../acp/transport.ts";
 import {
   buildResumeArgv,
   formatConnectionError,
+  isSessionId,
   type SessionAgentSpec,
+  type SessionId,
 } from "./session.ts";
+
+function sessionId(value: string): SessionId {
+  assert.ok(isSessionId(value));
+  return value;
+}
 
 const baseAgent: SessionAgentSpec = {
   displayName: "claude",
@@ -19,7 +26,7 @@ const baseAgent: SessionAgentSpec = {
 {
   const argv = buildResumeArgv({
     agent: baseAgent,
-    sessionId: "sess-1",
+    sessionId: sessionId("sess-1"),
     execPath: "/bin/numen",
   });
   assert.deepEqual(argv, [
@@ -42,7 +49,7 @@ const baseAgent: SessionAgentSpec = {
   };
   const argv = buildResumeArgv({
     agent: raw,
-    sessionId: "abc",
+    sessionId: sessionId("abc"),
     execPath: "numen",
   });
   assert.deepEqual(argv, [
