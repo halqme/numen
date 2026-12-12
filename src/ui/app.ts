@@ -234,13 +234,7 @@ export function startChatApp(
               slashHits,
               state.slashSelectedIndex,
             );
-            text(
-              frame,
-              1,
-              input.y,
-              "❯",
-              busy && !authBlocked ? muted : accent,
-            );
+            text(frame, 1, input.y, "❯", busy && !authBlocked ? muted : accent);
             Textarea.Field(root, {
               x: 3,
               y: input.y,
@@ -304,10 +298,7 @@ export function startChatApp(
               );
               return;
             }
-            if (
-              state.status === "working" ||
-              state.status === "connecting"
-            ) {
+            if (state.status === "working" || state.status === "connecting") {
               const spin =
                 SPINNER[Math.floor(now / 80) % SPINNER.length] ?? "⠋";
               const msg = state.statusMessage || "Working...";
@@ -334,7 +325,6 @@ export function startChatApp(
               muted,
             );
           }
-
         },
       );
     },

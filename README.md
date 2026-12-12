@@ -53,19 +53,19 @@ The actual agent runs as a normal process; the TUI just talks to it over ACP.
 
 Type `/` to open the palette. Matching is Fx-style (case-insensitive, by words, by letters in order).
 
-| Command | What it does |
-| --- | --- |
-| `/help` | List local + agent commands |
-| `/provider` `/agent` | Switch ACP provider and save as default |
-| `/model` | Set model via ACP `session/set_config_option` |
-| `/effort` | Set reasoning / thought level |
-| `/settings` | Show or update numen settings |
-| `/login` | Retry agent authentication |
-| `/skills` | Browse / show / inject Agent Skills |
-| `/plugins` | List discovered plugins |
-| `/agents` `/context` | AGENTS.md + skills/plugins discovery |
-| `/status` `/diagnostics` `/commands` | Inspect session / stderr / agent commands |
-| `/clear` `/quit` | Clear transcript / exit |
+| Command                              | What it does                                  |
+| ------------------------------------ | --------------------------------------------- |
+| `/help`                              | List local + agent commands                   |
+| `/provider` `/agent`                 | Switch ACP provider and save as default       |
+| `/model`                             | Set model via ACP `session/set_config_option` |
+| `/effort`                            | Set reasoning / thought level                 |
+| `/settings`                          | Show or update numen settings                 |
+| `/login`                             | Retry agent authentication                    |
+| `/skills`                            | Browse / show / inject Agent Skills           |
+| `/plugins`                           | List discovered plugins                       |
+| `/agents` `/context`                 | AGENTS.md + skills/plugins discovery          |
+| `/status` `/diagnostics` `/commands` | Inspect session / stderr / agent commands     |
+| `/clear` `/quit`                     | Clear transcript / exit                       |
 
 Agent-advertised commands from `available_commands_update` appear in the same palette and are forwarded as ordinary prompts (ACP slash-command convention).
 

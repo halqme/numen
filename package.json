@@ -17,6 +17,7 @@
     "@agentclientprotocol/sdk": "^2.14.0",
     "scriptc": "latest"
   },
+  "packageManager": "bun",
   "trustedDependencies": [
     "scriptc"
   ]

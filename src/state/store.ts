@@ -7,12 +7,7 @@ import type {
 import type { AcpAuthMethod } from "../acp/client.ts";
 
 export type AgentStatus =
-  | "connecting"
-  | "idle"
-  | "working"
-  | "blocked"
-  | "done"
-  | "error";
+  "connecting" | "idle" | "working" | "blocked" | "done" | "error";
 export type BlockedKind = "permission" | "auth";
 
 export interface ToolCallItem {

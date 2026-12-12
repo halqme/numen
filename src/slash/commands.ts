@@ -36,10 +36,7 @@ export interface SlashContext {
   store: AppStore;
   cwd: string;
   currentProvider: string;
-  setConfigOption: (
-    configId: string,
-    value: string | boolean,
-  ) => Promise<void>;
+  setConfigOption: (configId: string, value: string | boolean) => Promise<void>;
   switchProvider: (name: string) => Promise<void>;
   authenticate: (methodId?: string) => Promise<void>;
   quit: () => void;
@@ -48,9 +45,7 @@ export interface SlashContext {
 }
 
 export type SlashResult =
-  | { kind: "handled" }
-  | { kind: "forward"; text: string }
-  | { kind: "quit" };
+  { kind: "handled" } | { kind: "forward"; text: string } | { kind: "quit" };
 
 const LOCAL_COMMANDS = [
   {
@@ -396,9 +391,10 @@ async function runLocalCommand(
         ctx.store.pushNotice("No diagnostics yet", "info");
       } else {
         ctx.store.pushNotice(
-          ["Recent diagnostics:", ...diags.slice(-20).map((d) => `  ${d}`)].join(
-            "\n",
-          ),
+          [
+            "Recent diagnostics:",
+            ...diags.slice(-20).map((d) => `  ${d}`),
+          ].join("\n"),
           "info",
         );
       }
@@ -479,7 +475,9 @@ async function runLocalCommand(
         findConfigOption(ctx.store.state.configOptions, "thought_level") ??
         findConfigOption(ctx.store.state.configOptions, "reasoning") ??
         ctx.store.state.configOptions.find((o) =>
-          /thought|reason|effort/i.test(`${o.id} ${o.name} ${o.category ?? ""}`),
+          /thought|reason|effort/i.test(
+            `${o.id} ${o.name} ${o.category ?? ""}`,
+          ),
         );
       if (!opt) {
         ctx.store.pushNotice(
@@ -497,7 +495,10 @@ async function runLocalCommand(
     }
     case "settings": {
       if (args.length === 0) {
-        ctx.store.pushNotice(settingsSummary(loadSettings()).join("\n"), "info");
+        ctx.store.pushNotice(
+          settingsSummary(loadSettings()).join("\n"),
+          "info",
+        );
         return { kind: "handled" };
       }
       const key = (args[0] ?? "").toLowerCase();
@@ -526,7 +527,10 @@ async function runLocalCommand(
           ctx.store.pushNotice("Usage: /settings default <agent>", "error");
           return { kind: "handled" };
         }
-        if (!resolveNamedAgent(value, []) && !BUILTIN_PRESETS.some((p) => p.name === value)) {
+        if (
+          !resolveNamedAgent(value, []) &&
+          !BUILTIN_PRESETS.some((p) => p.name === value)
+        ) {
           ctx.store.pushNotice(`Unknown agent '${value}'`, "error");
           return { kind: "handled" };
         }
@@ -559,7 +563,10 @@ async function runLocalCommand(
             lines.push(`  ${skill.name}  ← ${skill.source}`);
             lines.push(`    ${skill.description}`);
           }
-          lines.push("", "Use: /skills show <name> · /skills use <name> [prompt]");
+          lines.push(
+            "",
+            "Use: /skills show <name> · /skills use <name> [prompt]",
+          );
           ctx.store.pushNotice(lines.join("\n"), "info");
         }
         return { kind: "handled" };
@@ -605,7 +612,10 @@ async function runLocalCommand(
           "",
           rest || "Follow the skill instructions.",
         ].join("\n");
-        ctx.store.pushNotice(`Injecting skill ${skill.name} into prompt`, "info");
+        ctx.store.pushNotice(
+          `Injecting skill ${skill.name} into prompt`,
+          "info",
+        );
         return { kind: "forward", text: prompt };
       }
       ctx.store.pushNotice("Usage: /skills [list|show|use] [name]", "error");
@@ -614,7 +624,10 @@ async function runLocalCommand(
     case "plugins": {
       const plugins = discoverPlugins(ctx.cwd);
       if (plugins.length === 0) {
-        ctx.store.pushNotice("No plugins found in known plugin directories", "info");
+        ctx.store.pushNotice(
+          "No plugins found in known plugin directories",
+          "info",
+        );
       } else {
         const lines = [`Plugins (${plugins.length}):`, ""];
         for (const plugin of plugins) {

@@ -84,7 +84,10 @@ function firstParagraph(text: string): string {
   return joined.length > 160 ? `${joined.slice(0, 157)}...` : joined;
 }
 
-function parseSkillFrontmatter(text: string, fallbackName: string): {
+function parseSkillFrontmatter(
+  text: string,
+  fallbackName: string,
+): {
   name: string;
   description: string;
 } {
@@ -137,7 +140,9 @@ function collectSkillDirs(cwd: string): Array<{ dir: string; source: string }> {
   return out;
 }
 
-function collectPluginDirs(cwd: string): Array<{ dir: string; source: string }> {
+function collectPluginDirs(
+  cwd: string,
+): Array<{ dir: string; source: string }> {
   const out: Array<{ dir: string; source: string }> = [];
   const seen = new Set<string>();
   const add = (dir: string, source: string) => {
@@ -315,7 +320,9 @@ export function formatContextReport(cwd: string): string[] {
   lines.push("");
   lines.push(`Skills (${skills.length})`);
   if (skills.length === 0) {
-    lines.push("  (none found — look in .fx/skills, .agents/skills, ~/.fx/skills, …)");
+    lines.push(
+      "  (none found — look in .fx/skills, .agents/skills, ~/.fx/skills, …)",
+    );
   } else {
     for (const skill of skills.slice(0, 30)) {
       lines.push(`  ${skill.name}  ← ${skill.source}`);

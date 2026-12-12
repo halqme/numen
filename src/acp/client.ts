@@ -425,10 +425,10 @@ export class AcpClient {
       : false;
     const supportsConfigOptions = Boolean(
       capabilities &&
-        isRecord(capabilities["session"]) &&
-        capabilities["session"]["configOptions"] !== undefined &&
-        capabilities["session"]["configOptions"] !== null &&
-        capabilities["session"]["configOptions"] !== false,
+      isRecord(capabilities["session"]) &&
+      capabilities["session"]["configOptions"] !== undefined &&
+      capabilities["session"]["configOptions"] !== null &&
+      capabilities["session"]["configOptions"] !== false,
     );
 
     const authMethods: AcpAuthMethod[] = [];
@@ -556,7 +556,10 @@ export class AcpClient {
   }
 
   private handleNotification(method: string, params: unknown): void {
-    if (method !== ACP_METHODS.sessionUpdate || !this.callbacks.onSessionUpdate) {
+    if (
+      method !== ACP_METHODS.sessionUpdate ||
+      !this.callbacks.onSessionUpdate
+    ) {
       return;
     }
     if (!isRecord(params)) {

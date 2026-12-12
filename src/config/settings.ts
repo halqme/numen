@@ -89,7 +89,9 @@ export function loadSettings(): NumenSettings {
   }
 }
 
-export function resolveDefaultAgent(settings: NumenSettings): string | undefined {
+export function resolveDefaultAgent(
+  settings: NumenSettings,
+): string | undefined {
   const name = settings.defaultAgent ?? settings.defaultProvider;
   if (!name || name.trim().length === 0) {
     return undefined;

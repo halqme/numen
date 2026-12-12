@@ -9,7 +9,12 @@ const cmds = [
 ];
 
 {
-  const ranked = rankSlashMatches(cmds, "mdl", (c) => c.name, (c) => c.description);
+  const ranked = rankSlashMatches(
+    cmds,
+    "mdl",
+    (c) => c.name,
+    (c) => c.description,
+  );
   assert.equal(ranked[0]?.item.name, "model");
 }
 
