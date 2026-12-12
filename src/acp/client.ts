@@ -2,6 +2,9 @@ import { StdioJsonRpcTransport } from "./transport.ts";
 import {
   ACP_METHODS,
   ACP_PROTOCOL_VERSION,
+  type ParsedAvailableCommand,
+  type ParsedConfigOption,
+  type ParsedConfigSelectOption,
   type ParsedPermissionOption,
   type ParsedPermissionRequest,
   type ParsedSessionUpdate,
@@ -30,6 +33,12 @@ export interface AcpInitializeResult {
   agentVersion?: string;
   canLoadSession: boolean;
   authMethods: AcpAuthMethod[];
+  supportsConfigOptions: boolean;
+}
+
+export interface AcpSessionResult {
+  sessionId: string;
+  configOptions: ParsedConfigOption[];
 }
 
 export interface AcpPromptResult {
@@ -90,6 +99,147 @@ function summarizeRawInput(rawInput: unknown): string | undefined {
   }
 }
 
+function summarizeRawOutput(rawOutput: unknown): string | undefined {
+  if (rawOutput === undefined || rawOutput === null) {
+    return undefined;
+  }
+  if (typeof rawOutput === "string") {
+    const trimmed = rawOutput.trim();
+    if (trimmed.length === 0) return undefined;
+    return trimmed.length > 400 ? trimmed.slice(0, 397) + "..." : trimmed;
+  }
+  if (typeof rawOutput === "number" || typeof rawOutput === "boolean") {
+    return String(rawOutput);
+  }
+  if (isRecord(rawOutput)) {
+    const text =
+      readString(rawOutput, "output") ??
+      readString(rawOutput, "stdout") ??
+      readString(rawOutput, "result") ??
+      readString(rawOutput, "content");
+    if (text) {
+      const trimmed = text.trim();
+      return trimmed.length > 400 ? trimmed.slice(0, 397) + "..." : trimmed;
+    }
+  }
+  try {
+    const text = JSON.stringify(rawOutput);
+    return text.length > 200 ? text.slice(0, 197) + "..." : text;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractToolContentText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const item of content) {
+    if (!isRecord(item)) continue;
+    const type = readString(item, "type");
+    if (type === "content") {
+      const inner = item["content"];
+      if (isRecord(inner) && readString(inner, "type") === "text") {
+        const text = readString(inner, "text");
+        if (text) parts.push(text);
+      }
+    } else if (type === "diff") {
+      const path = readString(item, "path") ?? "file";
+      const oldText = readString(item, "oldText") ?? "";
+      const newText = readString(item, "newText") ?? "";
+      const oldLines = oldText === "" ? 0 : oldText.split("\n").length;
+      const newLines = newText === "" ? 0 : newText.split("\n").length;
+      parts.push(`diff ${path} (~${oldLines}→${newLines} lines)`);
+    } else if (type === "terminal") {
+      const terminalId = readString(item, "terminalId") ?? "terminal";
+      parts.push(`terminal:${terminalId}`);
+    }
+  }
+  if (parts.length === 0) return undefined;
+  const joined = parts.join("\n").trim();
+  return joined.length > 800 ? joined.slice(0, 797) + "..." : joined;
+}
+
+function flattenSelectOptions(raw: unknown): ParsedConfigSelectOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedConfigSelectOption[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (Array.isArray(item["options"])) {
+      for (const nested of item["options"]) {
+        if (!isRecord(nested)) continue;
+        const value = readString(nested, "value");
+        const name = readString(nested, "name");
+        if (value && name) {
+          out.push({
+            value,
+            name,
+            description: readString(nested, "description"),
+          });
+        }
+      }
+      continue;
+    }
+    const value = readString(item, "value");
+    const name = readString(item, "name");
+    if (value && name) {
+      out.push({
+        value,
+        name,
+        description: readString(item, "description"),
+      });
+    }
+  }
+  return out;
+}
+
+export function parseConfigOptions(raw: unknown): ParsedConfigOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedConfigOption[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = readString(item, "id");
+    const name = readString(item, "name");
+    if (!id || !name) continue;
+    const typeRaw = readString(item, "type") ?? "select";
+    const type =
+      typeRaw === "select" || typeRaw === "boolean" ? typeRaw : "unknown";
+    const currentValue = item["currentValue"];
+    out.push({
+      id,
+      name,
+      description: readString(item, "description"),
+      category: readString(item, "category"),
+      type,
+      currentValue:
+        typeof currentValue === "boolean" || typeof currentValue === "string"
+          ? currentValue
+          : String(currentValue ?? ""),
+      options: flattenSelectOptions(item["options"]),
+    });
+  }
+  return out;
+}
+
+function parseAvailableCommands(raw: unknown): ParsedAvailableCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedAvailableCommand[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const name = readString(item, "name");
+    const description = readString(item, "description");
+    if (!name || !description) continue;
+    let inputHint: string | undefined;
+    const input = item["input"];
+    if (isRecord(input)) {
+      inputHint = readString(input, "hint");
+    }
+    out.push({ name, description, inputHint });
+  }
+  return out;
+}
+
 function parseSessionUpdate(raw: unknown): ParsedSessionUpdate | null {
   if (!isRecord(raw)) {
     return null;
@@ -123,6 +273,8 @@ function parseSessionUpdate(raw: unknown): ParsedSessionUpdate | null {
       toolKind: readString(raw, "kind"),
       status: readString(raw, "status"),
       locations: readLocations(raw["locations"]),
+      contentText: extractToolContentText(raw["content"]),
+      rawOutputSummary: summarizeRawOutput(raw["rawOutput"]),
     };
   }
 
@@ -133,6 +285,9 @@ function parseSessionUpdate(raw: unknown): ParsedSessionUpdate | null {
     }
     const hasLocations =
       raw["locations"] !== undefined && raw["locations"] !== null;
+    const hasContent = raw["content"] !== undefined && raw["content"] !== null;
+    const hasRawOutput =
+      raw["rawOutput"] !== undefined && raw["rawOutput"] !== null;
     return {
       kind: "tool_call_update",
       toolCallId,
@@ -140,6 +295,12 @@ function parseSessionUpdate(raw: unknown): ParsedSessionUpdate | null {
       toolKind: readString(raw, "kind"),
       status: readString(raw, "status"),
       locations: hasLocations ? readLocations(raw["locations"]) : undefined,
+      contentText: hasContent
+        ? extractToolContentText(raw["content"])
+        : undefined,
+      rawOutputSummary: hasRawOutput
+        ? summarizeRawOutput(raw["rawOutput"])
+        : undefined,
     };
   }
 
@@ -147,6 +308,20 @@ function parseSessionUpdate(raw: unknown): ParsedSessionUpdate | null {
     return {
       kind: "session_info_update",
       title: readString(raw, "title"),
+    };
+  }
+
+  if (kind === "available_commands_update") {
+    return {
+      kind: "available_commands_update",
+      availableCommands: parseAvailableCommands(raw["availableCommands"]),
+    };
+  }
+
+  if (kind === "config_option_update") {
+    return {
+      kind: "config_option_update",
+      configOptions: parseConfigOptions(raw["configOptions"]),
     };
   }
 
@@ -220,10 +395,16 @@ export class AcpClient {
       ACP_METHODS.initialize,
       {
         protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: {},
+        clientCapabilities: {
+          session: {
+            configOptions: {
+              boolean: {},
+            },
+          },
+        },
         clientInfo: {
           name: "numen",
-          version: "0.1.0",
+          version: "0.2.0",
         },
       },
       timeoutMs,
@@ -242,6 +423,13 @@ export class AcpClient {
     const canLoadSession = capabilities
       ? capabilities["loadSession"] === true
       : false;
+    const supportsConfigOptions = Boolean(
+      capabilities &&
+        isRecord(capabilities["session"]) &&
+        capabilities["session"]["configOptions"] !== undefined &&
+        capabilities["session"]["configOptions"] !== null &&
+        capabilities["session"]["configOptions"] !== false,
+    );
 
     const authMethods: AcpAuthMethod[] = [];
     const rawAuth = raw["authMethods"];
@@ -267,10 +455,19 @@ export class AcpClient {
       agentVersion: agentInfo ? readString(agentInfo, "version") : undefined,
       canLoadSession,
       authMethods,
+      supportsConfigOptions,
     };
   }
 
-  async newSession(cwd: string, timeoutMs = 30_000): Promise<string> {
+  async authenticate(methodId: string, timeoutMs = 120_000): Promise<void> {
+    await this.transport.request(
+      ACP_METHODS.authenticate,
+      { methodId },
+      timeoutMs,
+    );
+  }
+
+  async newSession(cwd: string, timeoutMs = 30_000): Promise<AcpSessionResult> {
     const raw = await this.transport.request(
       ACP_METHODS.sessionNew,
       {
@@ -286,15 +483,18 @@ export class AcpClient {
     if (!sessionId) {
       throw new Error("session/new response missing sessionId");
     }
-    return sessionId;
+    return {
+      sessionId,
+      configOptions: parseConfigOptions(raw["configOptions"]),
+    };
   }
 
   async loadSession(
     sessionId: string,
     cwd: string,
     timeoutMs = 30_000,
-  ): Promise<void> {
-    await this.transport.request(
+  ): Promise<AcpSessionResult> {
+    const raw = await this.transport.request(
       ACP_METHODS.sessionLoad,
       {
         sessionId,
@@ -303,6 +503,35 @@ export class AcpClient {
       },
       timeoutMs,
     );
+    return {
+      sessionId,
+      configOptions: isRecord(raw)
+        ? parseConfigOptions(raw["configOptions"])
+        : [],
+    };
+  }
+
+  async setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string | boolean,
+  ): Promise<ParsedConfigOption[]> {
+    const params: Record<string, unknown> = {
+      sessionId,
+      configId,
+      value,
+    };
+    if (typeof value === "boolean") {
+      params["type"] = "boolean";
+    }
+    const raw = await this.transport.request(
+      ACP_METHODS.sessionSetConfigOption,
+      params,
+    );
+    if (!isRecord(raw)) {
+      return [];
+    }
+    return parseConfigOptions(raw["configOptions"]);
   }
 
   async prompt(sessionId: string, text: string): Promise<AcpPromptResult> {
@@ -327,10 +556,7 @@ export class AcpClient {
   }
 
   private handleNotification(method: string, params: unknown): void {
-    if (
-      method !== ACP_METHODS.sessionUpdate ||
-      !this.callbacks.onSessionUpdate
-    ) {
+    if (method !== ACP_METHODS.sessionUpdate || !this.callbacks.onSessionUpdate) {
       return;
     }
     if (!isRecord(params)) {

@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { loadSettings } from "./settings.ts";
 
 export interface AgentPreset {
   name: string;
@@ -119,7 +120,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function loadCustomAgents(): Map<string, string[]> {
+function readCustomAgentsFromConfigFile(): Map<string, string[]> {
   const result = new Map<string, string[]>();
   const path = configFilePath();
   if (!existsSync(path)) {
@@ -153,9 +154,25 @@ export function loadCustomAgents(): Map<string, string[]> {
       }
     }
   } catch {
-    // Ignore malformed user config and fall back to built-ins
+    return result;
   }
   return result;
+}
+
+export function loadCustomAgents(): Map<string, string[]> {
+  const fromSettings = new Map<string, string[]>();
+  const settings = loadSettings();
+  if (settings.agents) {
+    for (const [key, parts] of Object.entries(settings.agents)) {
+      if (parts.length > 0) {
+        fromSettings.set(key, parts);
+      }
+    }
+  }
+  if (fromSettings.size > 0) {
+    return fromSettings;
+  }
+  return readCustomAgentsFromConfigFile();
 }
 
 function resolvePreset(
