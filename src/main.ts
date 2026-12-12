@@ -1,14 +1,27 @@
 import { basename, resolve } from "node:path";
-import { AcpClient, type AcpAuthMethod } from "./acp/client.ts";
+import {
+  AcpClient,
+  type AcpAuthMethod,
+  type AcpInitializeResult,
+} from "./acp/client.ts";
 import { JsonRpcError } from "./acp/transport.ts";
-import type { RequestPermissionResponse } from "./acp/types.ts";
+import type {
+  ParsedPermissionRequest,
+  RequestPermissionResponse,
+} from "./acp/types.ts";
 import {
   configFilePath,
   listAvailableAgents,
   resolveNamedAgent,
 } from "./config/agents.ts";
+import {
+  loadSettings,
+  resolveDefaultAgent,
+  type NumenSettings,
+} from "./config/settings.ts";
 import { Osc7501Reporter } from "./rex/osc7501.ts";
 import { Osc7577Reporter } from "./rex/osc7577.ts";
+import { dispatchSlash, type SlashContext } from "./slash/commands.ts";
 import { bindOsc7501Status } from "./state/status.ts";
 import { AppStore } from "./state/store.ts";
 import { startChatApp } from "./ui/app.ts";
@@ -24,18 +37,21 @@ interface CliOptions {
   prompt?: string;
   resumeSessionId?: string;
   autoApprove: boolean;
+  showThoughts: boolean;
+  diagnosticsLimit: number;
 }
 
 function printUsage(): void {
   process.stderr.write(
     [
       "Usage:",
-      "  numen [options] <agent> [-- <extra-args...>]",
+      "  numen [options] [<agent>] [-- <extra-args...>]",
       "  numen [options] -- <agent-cmd> [agent-args...]",
       "  numen list",
       "",
+      "With no agent name, uses defaultAgent / defaultProvider from config.",
       "Built-in agents: claude, codex, agy, grok, amp, opencode, gemini",
-      `Custom overrides: ${configFilePath()}`,
+      `Config: ${configFilePath()}`,
       "",
       "Options:",
       "  --prompt <text>    Send a single prompt in headless mode and exit",
@@ -45,30 +61,38 @@ function printUsage(): void {
       "  --list             List built-in and configured ACP agents",
       "  -h, --help         Show this help",
       "",
+      "In the TUI, type / for slash commands (/help, /provider, /model, /skills, …).",
+      "",
     ].join("\n"),
   );
 }
 
 function printAgentList(): void {
   const entries = listAvailableAgents();
+  const settings = loadSettings();
+  const defaultAgent = resolveDefaultAgent(settings);
   process.stdout.write("Available ACP agents:\n\n");
   for (const entry of entries) {
     const status = entry.installed ? "ready" : "missing";
     const aliasText =
       entry.aliases.length > 0 ? ` (${entry.aliases.join(", ")})` : "";
+    const mark = entry.name === defaultAgent ? "*" : " ";
     process.stdout.write(
-      `  ${entry.name.padEnd(10)} [${status.padEnd(7)}]  ${entry.commandLine}\n`,
+      ` ${mark}${entry.name.padEnd(10)} [${status.padEnd(7)}]  ${entry.commandLine}\n`,
     );
     process.stdout.write(`             ${entry.description}${aliasText}\n`);
   }
-  process.stdout.write(`\nConfig file: ${configFilePath()}\n`);
+  process.stdout.write(
+    `\nDefault: ${defaultAgent ?? "(none — set defaultAgent in config or pass an agent name)"}\n`,
+  );
+  process.stdout.write(`Config file: ${configFilePath()}\n`);
 }
 
-function parseCli(argv: string[]): CliOptions {
+function parseCli(argv: string[], settings: NumenSettings): CliOptions {
   let cwd = process.cwd();
   let prompt: string | undefined;
   let resumeSessionId: string | undefined;
-  let autoApprove = false;
+  let autoApprove = settings.autoApprove === true;
   let presetName: string | undefined;
   let separatorIndex = -1;
 
@@ -87,6 +111,8 @@ function parseCli(argv: string[]): CliOptions {
         agentArgs: [],
         cwd,
         autoApprove,
+        showThoughts: settings.showThoughts !== false,
+        diagnosticsLimit: settings.diagnosticsLimit ?? 40,
       };
     }
     if (arg === "--list" || (arg === "list" && !presetName && i === 0)) {
@@ -98,6 +124,8 @@ function parseCli(argv: string[]): CliOptions {
         agentArgs: [],
         cwd,
         autoApprove,
+        showThoughts: settings.showThoughts !== false,
+        diagnosticsLimit: settings.diagnosticsLimit ?? 40,
       };
     }
     if (arg === "--prompt" && i + 1 < argv.length) {
@@ -129,6 +157,20 @@ function parseCli(argv: string[]): CliOptions {
   }
 
   const afterSep = separatorIndex === -1 ? [] : argv.slice(separatorIndex + 1);
+  const defaults = {
+    showThoughts: settings.showThoughts !== false,
+    diagnosticsLimit: settings.diagnosticsLimit ?? 40,
+  };
+
+  if (!presetName && afterSep.length === 0) {
+    const fallback = resolveDefaultAgent(settings);
+    if (!fallback) {
+      throw new Error(
+        `Missing agent name. Set defaultAgent in ${configFilePath()}, or run 'numen <agent>' / 'numen -- <cmd>'.`,
+      );
+    }
+    presetName = fallback;
+  }
 
   if (presetName) {
     const resolved = resolveNamedAgent(presetName, afterSep);
@@ -148,14 +190,14 @@ function parseCli(argv: string[]): CliOptions {
       prompt,
       resumeSessionId,
       autoApprove,
+      ...defaults,
     };
   }
 
-  if (afterSep.length === 0) {
+  const agentCommand = afterSep[0];
+  if (!agentCommand) {
     throw new Error("Missing agent name or command after '--'");
   }
-
-  const agentCommand = afterSep[0] ?? "";
   const agentArgs = afterSep.slice(1);
   return {
     mode: "run",
@@ -167,6 +209,7 @@ function parseCli(argv: string[]): CliOptions {
     prompt,
     resumeSessionId,
     autoApprove,
+    ...defaults,
   };
 }
 
@@ -191,6 +234,37 @@ function buildResumeArgv(options: CliOptions, sessionId: string): string[] {
     argv.push("--", options.agentCommand, ...options.agentArgs);
   }
   return argv;
+}
+
+function formatConnectionError(params: {
+  err: unknown;
+  agentCommand: string;
+  authMethods: AcpAuthMethod[];
+}): { kind: "auth" | "other"; message: string } {
+  const rawMessage =
+    params.err instanceof Error ? params.err.message : String(params.err);
+  if (rawMessage.includes("ENOENT")) {
+    return {
+      kind: "other",
+      message: `Command not found: ${params.agentCommand} (run 'numen list' to check available agents)`,
+    };
+  }
+  const isAuthError =
+    (params.err instanceof JsonRpcError &&
+      params.err.code === -32000 &&
+      /auth/i.test(rawMessage)) ||
+    /authentication required/i.test(rawMessage);
+  if (isAuthError) {
+    const methodsSummary =
+      params.authMethods.length > 0
+        ? ` — available auth: ${params.authMethods.map((m) => m.name).join(", ")}`
+        : "";
+    return {
+      kind: "auth",
+      message: `${rawMessage}${methodsSummary}`,
+    };
+  }
+  return { kind: "other", message: rawMessage };
 }
 
 async function runHeadless(options: CliOptions): Promise<void> {
@@ -276,7 +350,8 @@ async function runHeadless(options: CliOptions): Promise<void> {
       await client.loadSession(options.resumeSessionId, options.cwd);
       sessionId = options.resumeSessionId;
     } else {
-      sessionId = await client.newSession(options.cwd);
+      const session = await client.newSession(options.cwd);
+      sessionId = session.sessionId;
     }
     process.stderr.write(`[acp] session=${sessionId}\n`);
     osc.report({ state: "idle" });
@@ -302,45 +377,98 @@ async function runHeadless(options: CliOptions): Promise<void> {
   }
 }
 
-function formatConnectionError(
-  err: unknown,
-  agentCommand: string,
-  authMethods: AcpAuthMethod[],
-): { isAuth: boolean; message: string } {
-  const rawMessage = err instanceof Error ? err.message : String(err);
-  if (rawMessage.includes("ENOENT")) {
-    return {
-      isAuth: false,
-      message: `Command not found: ${agentCommand} (run 'numen list' to check available agents)`,
-    };
+type SessionHandle = {
+  client: AcpClient;
+  sessionId: string;
+  authMethods: AcpAuthMethod[];
+  init: AcpInitializeResult;
+};
+
+async function connectAgent(params: {
+  options: CliOptions;
+  store: AppStore;
+  onPermission: (
+    request: ParsedPermissionRequest,
+  ) => Promise<RequestPermissionResponse>;
+  shuttingDown: () => boolean;
+  resolvePendingPermission: (optionId: string | null) => void;
+}): Promise<SessionHandle> {
+  const { options, store } = params;
+  let authMethods: AcpAuthMethod[] = [];
+
+  const client = new AcpClient(
+    options.agentCommand,
+    options.agentArgs,
+    options.cwd,
+    {
+      onSessionUpdate: (_sid, update) => {
+        store.applySessionUpdate(update);
+      },
+      onPermissionRequest: params.onPermission,
+      onStderr: (chunk) => {
+        store.pushDiagnostic(chunk);
+      },
+      onExit: (code, signal) => {
+        if (!params.shuttingDown()) {
+          params.resolvePendingPermission(null);
+          store.setError(
+            `Agent exited unexpectedly (code=${String(code)}, signal=${String(signal)})`,
+          );
+        }
+      },
+      onError: (err) => {
+        if (!params.shuttingDown()) {
+          params.resolvePendingPermission(null);
+          const formatted = formatConnectionError({
+            err,
+            agentCommand: options.agentCommand,
+            authMethods,
+          });
+          if (formatted.kind === "auth") {
+            store.setAuthBlocked(formatted.message, authMethods);
+          } else {
+            store.setError(formatted.message);
+          }
+        }
+      },
+    },
+  );
+
+  const init = await client.initialize();
+  authMethods = init.authMethods;
+  store.setAuthMethods(authMethods);
+
+  let session;
+  if (options.resumeSessionId && init.canLoadSession) {
+    session = await client.loadSession(options.resumeSessionId, options.cwd);
+  } else {
+    session = await client.newSession(options.cwd);
   }
-  const isAuthError =
-    (err instanceof JsonRpcError &&
-      err.code === -32000 &&
-      /auth/i.test(rawMessage)) ||
-    /authentication required/i.test(rawMessage);
-  if (isAuthError) {
-    const methodsSummary =
-      authMethods.length > 0
-        ? ` — available auth: ${authMethods.map((m) => m.name).join(", ")}`
-        : "";
-    return {
-      isAuth: true,
-      message: `${rawMessage}${methodsSummary}`,
-    };
-  }
-  return { isAuth: false, message: rawMessage };
+
+  store.setConfigOptions(session.configOptions);
+  store.setConnected(init.agentName, session.sessionId);
+
+  return {
+    client,
+    sessionId: session.sessionId,
+    authMethods,
+    init,
+  };
 }
 
-async function runTui(options: CliOptions): Promise<void> {
-  const store = new AppStore(options.displayName);
+async function runTui(initialOptions: CliOptions): Promise<void> {
+  let options = initialOptions;
+  const store = new AppStore(options.displayName, {
+    showThoughts: options.showThoughts,
+    diagnosticsLimit: options.diagnosticsLimit,
+  });
   const unbindOsc7501 = bindOsc7501Status(store);
   const osc7577 = new Osc7577Reporter();
-  let sessionId = "";
   let shuttingDown = false;
-  let authMethods: AcpAuthMethod[] = [];
+  let session: SessionHandle | null = null;
   let pendingResolver: ((response: RequestPermissionResponse) => void) | null =
     null;
+  let providerName = options.presetName ?? options.displayName;
 
   const resolvePendingPermission = (optionId: string | null): void => {
     const resolver = pendingResolver;
@@ -357,86 +485,209 @@ async function runTui(options: CliOptions): Promise<void> {
     }
   };
 
-  const client = new AcpClient(
-    options.agentCommand,
-    options.agentArgs,
-    options.cwd,
-    {
-      onSessionUpdate: (_sid, update) => {
-        store.applySessionUpdate(update);
+  const onPermission = async (
+    request: ParsedPermissionRequest,
+  ): Promise<RequestPermissionResponse> => {
+    if (options.autoApprove) {
+      const allow = request.options.find(
+        (o) => o.kind === "allow_once" || o.kind === "allow_always",
+      );
+      if (allow) {
+        return {
+          outcome: { outcome: "selected", optionId: allow.optionId },
+        };
+      }
+      return { outcome: { outcome: "cancelled" } };
+    }
+    return await new Promise<RequestPermissionResponse>((resolvePromise) => {
+      pendingResolver = resolvePromise;
+      store.setBlocked(request);
+    });
+  };
+
+  const attachSession = async (): Promise<void> => {
+    try {
+      session = await connectAgent({
+        options,
+        store,
+        onPermission,
+        shuttingDown: () => shuttingDown,
+        resolvePendingPermission,
+      });
+      osc7577.reportResume(
+        buildResumeArgv(options, session.sessionId),
+        options.cwd,
+      );
+    } catch (err) {
+      if (shuttingDown) return;
+      const formatted = formatConnectionError({
+        err,
+        agentCommand: options.agentCommand,
+        authMethods: session?.authMethods ?? store.state.authMethods,
+      });
+      if (formatted.kind === "auth") {
+        store.setAuthBlocked(formatted.message, store.state.authMethods);
+      } else {
+        store.setError(formatted.message);
+      }
+    }
+  };
+
+  const switchProvider = async (name: string): Promise<void> => {
+    const resolved = resolveNamedAgent(name, []);
+    if (!resolved) {
+      store.pushNotice(`Unknown provider '${name}'`, "error");
+      return;
+    }
+    resolvePendingPermission(null);
+    osc7577.clear();
+    session?.client.close();
+    session = null;
+    providerName = resolved.displayName;
+    options = {
+      ...options,
+      presetName: resolved.displayName,
+      presetExtraArgs: [],
+      displayName: resolved.displayName,
+      agentCommand: resolved.command,
+      agentArgs: resolved.args,
+      resumeSessionId: undefined,
+    };
+    store.beginReconnect(resolved.displayName);
+    await attachSession();
+  };
+
+  const authenticate = async (methodId?: string): Promise<void> => {
+    if (!session) {
+      store.pushNotice("Not connected — retrying connection first", "info");
+      store.beginReconnect(options.displayName);
+      await attachSession();
+      if (!session) return;
+    }
+    const methods = session.authMethods;
+    const chosen =
+      (methodId ? methods.find((m) => m.id === methodId) : undefined) ??
+      methods[0];
+    if (!chosen) {
+      store.pushNotice(
+        "No auth methods advertised by the agent. Fix credentials outside numen, then /login.",
+        "error",
+      );
+      return;
+    }
+    store.pushNotice(`Authenticating via ${chosen.name}...`, "info");
+    store.clearError();
+    store.beginReconnect(options.displayName);
+    try {
+      await session.client.authenticate(chosen.id);
+      const next =
+        options.resumeSessionId && session.init.canLoadSession
+          ? await session.client.loadSession(
+              options.resumeSessionId,
+              options.cwd,
+            )
+          : await session.client.newSession(options.cwd);
+      session = {
+        ...session,
+        sessionId: next.sessionId,
+      };
+      store.setConfigOptions(next.configOptions);
+      store.setConnected(session.init.agentName, next.sessionId);
+      osc7577.reportResume(
+        buildResumeArgv(options, next.sessionId),
+        options.cwd,
+      );
+      store.pushNotice("Authenticated", "success");
+    } catch (err) {
+      const formatted = formatConnectionError({
+        err,
+        agentCommand: options.agentCommand,
+        authMethods: methods,
+      });
+      store.setAuthBlocked(formatted.message, methods);
+    }
+  };
+
+  const sendPrompt = (text: string): void => {
+    if (!session) {
+      store.pushNotice("Not connected yet", "error");
+      return;
+    }
+    const active = session;
+    store.startTurn(text);
+    active.client.prompt(active.sessionId, text).then(
+      (result) => {
+        store.finishTurn(result.stopReason);
       },
-      onPermissionRequest: async (request) => {
-        if (options.autoApprove) {
-          const allow = request.options.find(
-            (o) => o.kind === "allow_once" || o.kind === "allow_always",
-          );
-          if (allow) {
-            return {
-              outcome: { outcome: "selected", optionId: allow.optionId },
-            };
-          }
-          return { outcome: { outcome: "cancelled" } };
-        }
-        return await new Promise<RequestPermissionResponse>(
-          (resolvePromise) => {
-            pendingResolver = resolvePromise;
-            store.setBlocked(request);
-          },
-        );
-      },
-      onStderr: (chunk) => {
-        store.pushDiagnostic(chunk);
-      },
-      onExit: (code, signal) => {
+      (err: unknown) => {
         if (!shuttingDown) {
-          resolvePendingPermission(null);
-          store.setError(
-            `Agent exited unexpectedly (code=${String(code)}, signal=${String(signal)})`,
-          );
+          store.setError(err instanceof Error ? err.message : String(err));
         }
       },
-      onError: (err) => {
-        if (!shuttingDown) {
-          resolvePendingPermission(null);
-          const formatted = formatConnectionError(
-            err,
-            options.agentCommand,
-            authMethods,
-          );
-          if (formatted.isAuth) {
-            store.setAuthBlocked(formatted.message);
-          } else {
-            store.setError(formatted.message);
-          }
-        }
-      },
+    );
+  };
+
+  const slashCtx = (): SlashContext => ({
+    store,
+    cwd: options.cwd,
+    currentProvider: providerName,
+    setConfigOption: async (configId, value) => {
+      if (!session) {
+        store.pushNotice("Not connected", "error");
+        return;
+      }
+      const next = await session.client.setConfigOption(
+        session.sessionId,
+        configId,
+        value,
+      );
+      store.setConfigOptions(next);
     },
-  );
+    switchProvider,
+    authenticate,
+    quit: () => {
+      shuttingDown = true;
+      app.stop();
+    },
+    forwardPrompt: sendPrompt,
+  });
 
   const app = startChatApp(store, {
     onSubmitPrompt: (text) => {
-      if (!sessionId) {
-        return;
-      }
-      store.startTurn(text);
-      client.prompt(sessionId, text).then(
-        (result) => {
-          store.finishTurn(result.stopReason);
-        },
-        (err: unknown) => {
-          if (!shuttingDown) {
-            store.setError(err instanceof Error ? err.message : String(err));
+      void (async () => {
+        if (text.startsWith("/")) {
+          const result = await dispatchSlash(text, slashCtx());
+          switch (result.kind) {
+            case "handled":
+              store.setDraft("");
+              return;
+            case "quit":
+              shuttingDown = true;
+              app.stop();
+              return;
+            case "forward":
+              sendPrompt(result.text);
+              return;
+            default: {
+              const _exhaustive: never = result;
+              void _exhaustive;
+              return;
+            }
           }
-        },
-      );
+        }
+        sendPrompt(text);
+      })();
     },
     onResolvePermission: (optionId) => {
       resolvePendingPermission(optionId);
     },
+    onAuthenticate: (methodId) => {
+      void authenticate(methodId);
+    },
     onCancel: () => {
-      if (sessionId) {
+      if (session) {
         resolvePendingPermission(null);
-        client.cancel(sessionId);
+        session.client.cancel(session.sessionId);
         store.setCancelled();
       }
     },
@@ -444,54 +695,28 @@ async function runTui(options: CliOptions): Promise<void> {
       shuttingDown = true;
       resolvePendingPermission(null);
       osc7577.clear();
-      client.close();
+      session?.client.close();
     },
   });
 
-  // Connect in background so the TUI renders immediately
-  client
-    .initialize()
-    .then(async (init) => {
-      authMethods = init.authMethods;
-      if (options.resumeSessionId && init.canLoadSession) {
-        await client.loadSession(options.resumeSessionId, options.cwd);
-        sessionId = options.resumeSessionId;
-      } else {
-        sessionId = await client.newSession(options.cwd);
-      }
-      store.setConnected(init.agentName, sessionId);
-      osc7577.reportResume(buildResumeArgv(options, sessionId), options.cwd);
-    })
-    .catch((err: unknown) => {
-      if (!shuttingDown) {
-        const formatted = formatConnectionError(
-          err,
-          options.agentCommand,
-          authMethods,
-        );
-        if (formatted.isAuth) {
-          store.setAuthBlocked(formatted.message);
-        } else {
-          store.setError(formatted.message);
-        }
-      }
-    });
+  void attachSession();
 
   const exitCode = await app.done();
   shuttingDown = true;
   resolvePendingPermission(null);
   osc7577.clear();
   unbindOsc7501();
-  client.close();
+  session?.client.close();
   if (exitCode !== 0 && exitCode !== 130) {
     process.exitCode = exitCode;
   }
 }
 
 async function main(): Promise<void> {
+  const settings = loadSettings();
   let options: CliOptions;
   try {
-    options = parseCli(process.argv.slice(2));
+    options = parseCli(process.argv.slice(2), settings);
   } catch (err) {
     process.stderr.write(
       `Error: ${err instanceof Error ? err.message : String(err)}\n\n`,

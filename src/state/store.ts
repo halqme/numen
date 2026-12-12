@@ -1,10 +1,18 @@
 import type {
+  ParsedAvailableCommand,
+  ParsedConfigOption,
   ParsedPermissionRequest,
   ParsedSessionUpdate,
 } from "../acp/types.ts";
+import type { AcpAuthMethod } from "../acp/client.ts";
 
 export type AgentStatus =
-  "connecting" | "idle" | "working" | "blocked" | "done" | "error";
+  | "connecting"
+  | "idle"
+  | "working"
+  | "blocked"
+  | "done"
+  | "error";
 export type BlockedKind = "permission" | "auth";
 
 export interface ToolCallItem {
@@ -13,13 +21,22 @@ export interface ToolCallItem {
   toolKind?: string;
   status: string;
   locations: string[];
+  contentText?: string;
+  rawOutputSummary?: string;
 }
 
 export interface ChatTurn {
   prompt: string;
+  thoughts: string;
   tools: ToolCallItem[];
   reply: string;
   streaming: boolean;
+}
+
+export interface SystemNotice {
+  id: number;
+  text: string;
+  kind: "info" | "error" | "success";
 }
 
 export interface AppState {
@@ -29,10 +46,17 @@ export interface AppState {
   blockedKind: BlockedKind;
   statusMessage: string;
   turns: ChatTurn[];
+  notices: SystemNotice[];
   draft: string;
   pendingPermission: ParsedPermissionRequest | null;
+  authMethods: AcpAuthMethod[];
   errorMessage: string | null;
   diagnostics: string[];
+  diagnosticsLimit: number;
+  showThoughts: boolean;
+  availableCommands: ParsedAvailableCommand[];
+  configOptions: ParsedConfigOption[];
+  slashSelectedIndex: number;
 }
 
 export type StoreListener = (state: AppState) => void;
@@ -40,8 +64,12 @@ export type StoreListener = (state: AppState) => void;
 export class AppStore {
   readonly state: AppState;
   private readonly listeners: StoreListener[] = [];
+  private noticeSeq = 0;
 
-  constructor(agentName: string) {
+  constructor(
+    agentName: string,
+    options?: { showThoughts?: boolean; diagnosticsLimit?: number },
+  ) {
     this.state = {
       agentName,
       sessionId: "",
@@ -49,10 +77,17 @@ export class AppStore {
       blockedKind: "permission",
       statusMessage: "Initializing agent",
       turns: [],
+      notices: [],
       draft: "",
       pendingPermission: null,
+      authMethods: [],
       errorMessage: null,
       diagnostics: [],
+      diagnosticsLimit: options?.diagnosticsLimit ?? 40,
+      showThoughts: options?.showThoughts !== false,
+      availableCommands: [],
+      configOptions: [],
+      slashSelectedIndex: 0,
     };
   }
 
@@ -72,6 +107,26 @@ export class AppStore {
     }
   }
 
+  setAuthMethods(methods: AcpAuthMethod[]): void {
+    this.state.authMethods = methods;
+    this.emit();
+  }
+
+  setShowThoughts(value: boolean): void {
+    this.state.showThoughts = value;
+    this.emit();
+  }
+
+  setConfigOptions(options: ParsedConfigOption[]): void {
+    this.state.configOptions = options;
+    this.emit();
+  }
+
+  setAvailableCommands(commands: ParsedAvailableCommand[]): void {
+    this.state.availableCommands = commands;
+    this.emit();
+  }
+
   setConnected(agentName: string | undefined, sessionId: string): void {
     if (agentName) {
       this.state.agentName = agentName;
@@ -79,15 +134,41 @@ export class AppStore {
     this.state.sessionId = sessionId;
     this.state.status = "idle";
     this.state.statusMessage = "";
+    this.state.errorMessage = null;
+    this.state.pendingPermission = null;
+    this.emit();
+  }
+
+  beginReconnect(agentName: string): void {
+    this.state.agentName = agentName;
+    this.state.sessionId = "";
+    this.state.status = "connecting";
+    this.state.statusMessage = `Switching to ${agentName}...`;
+    this.state.errorMessage = null;
+    this.state.pendingPermission = null;
+    this.state.availableCommands = [];
+    this.state.configOptions = [];
+    this.state.authMethods = [];
     this.emit();
   }
 
   setDraft(value: string): void {
+    const prevSlash = this.state.draft.startsWith("/");
     this.state.draft = value;
+    if (!value.startsWith("/")) {
+      this.state.slashSelectedIndex = 0;
+    } else if (!prevSlash) {
+      this.state.slashSelectedIndex = 0;
+    }
     if (this.state.status === "done") {
       this.state.status = "idle";
       this.state.statusMessage = "";
     }
+    this.emit();
+  }
+
+  setSlashSelectedIndex(index: number): void {
+    this.state.slashSelectedIndex = Math.max(0, index);
     this.emit();
   }
 
@@ -99,14 +180,36 @@ export class AppStore {
     }
   }
 
+  pushNotice(text: string, kind: SystemNotice["kind"] = "info"): void {
+    this.noticeSeq += 1;
+    this.state.notices.push({ id: this.noticeSeq, text, kind });
+    if (this.state.notices.length > 40) {
+      this.state.notices.shift();
+    }
+    this.emit();
+  }
+
+  clearTranscript(): void {
+    this.state.turns = [];
+    this.state.notices = [];
+    this.state.errorMessage = null;
+    if (this.state.status === "done" || this.state.status === "error") {
+      this.state.status = "idle";
+      this.state.statusMessage = "";
+    }
+    this.emit();
+  }
+
   startTurn(prompt: string): void {
     this.state.turns.push({
       prompt,
+      thoughts: "",
       tools: [],
       reply: "",
       streaming: true,
     });
     this.state.draft = "";
+    this.state.slashSelectedIndex = 0;
     this.state.status = "working";
     this.state.statusMessage = "Thinking...";
     this.state.errorMessage = null;
@@ -129,6 +232,21 @@ export class AppStore {
       return;
     }
 
+    if (update.kind === "agent_thought_chunk") {
+      if (current) {
+        current.thoughts += update.text;
+      }
+      if (
+        this.state.status === "working" &&
+        (this.state.statusMessage === "Thinking..." ||
+          this.state.statusMessage === "")
+      ) {
+        this.state.statusMessage = "Reasoning...";
+      }
+      this.emit();
+      return;
+    }
+
     if (update.kind === "tool_call") {
       if (current) {
         const existing = current.tools.find(
@@ -138,8 +256,13 @@ export class AppStore {
           existing.title = update.title;
           if (update.toolKind) existing.toolKind = update.toolKind;
           if (update.status) existing.status = update.status;
-          if (update.locations.length > 0)
+          if (update.locations.length > 0) {
             existing.locations = update.locations;
+          }
+          if (update.contentText) existing.contentText = update.contentText;
+          if (update.rawOutputSummary) {
+            existing.rawOutputSummary = update.rawOutputSummary;
+          }
         } else {
           current.tools.push({
             toolCallId: update.toolCallId,
@@ -147,6 +270,8 @@ export class AppStore {
             toolKind: update.toolKind,
             status: update.status ?? "in_progress",
             locations: update.locations,
+            contentText: update.contentText,
+            rawOutputSummary: update.rawOutputSummary,
           });
         }
       }
@@ -166,6 +291,12 @@ export class AppStore {
           if (update.toolKind) existing.toolKind = update.toolKind;
           if (update.status) existing.status = update.status;
           if (update.locations) existing.locations = update.locations;
+          if (update.contentText !== undefined) {
+            existing.contentText = update.contentText;
+          }
+          if (update.rawOutputSummary !== undefined) {
+            existing.rawOutputSummary = update.rawOutputSummary;
+          }
         } else if (update.title) {
           current.tools.push({
             toolCallId: update.toolCallId,
@@ -173,6 +304,8 @@ export class AppStore {
             toolKind: update.toolKind,
             status: update.status ?? "in_progress",
             locations: update.locations ?? [],
+            contentText: update.contentText,
+            rawOutputSummary: update.rawOutputSummary,
           });
         }
       }
@@ -180,6 +313,24 @@ export class AppStore {
         this.state.status = "working";
         this.state.statusMessage = update.title;
       }
+      this.emit();
+      return;
+    }
+
+    if (update.kind === "available_commands_update") {
+      this.state.availableCommands = update.availableCommands;
+      this.emit();
+      return;
+    }
+
+    if (update.kind === "config_option_update") {
+      this.state.configOptions = update.configOptions;
+      this.emit();
+      return;
+    }
+
+    if (update.kind === "session_info_update" && update.title) {
+      this.state.statusMessage = update.title;
       this.emit();
     }
   }
@@ -209,12 +360,15 @@ export class AppStore {
     this.emit();
   }
 
-  setAuthBlocked(message: string): void {
+  setAuthBlocked(message: string, methods?: AcpAuthMethod[]): void {
     this.state.pendingPermission = null;
     this.state.blockedKind = "auth";
     this.state.status = "blocked";
     this.state.statusMessage = message;
     this.state.errorMessage = message;
+    if (methods) {
+      this.state.authMethods = methods;
+    }
     this.emit();
   }
 
@@ -225,15 +379,13 @@ export class AppStore {
       const line = raw.trim();
       if (line.length === 0) continue;
       this.state.diagnostics.push(line);
-      if (this.state.diagnostics.length > 10) {
+      while (this.state.diagnostics.length > this.state.diagnosticsLimit) {
         this.state.diagnostics.shift();
       }
       changed = true;
     }
-    if (
-      changed &&
-      (this.state.status === "connecting" || this.state.status === "error")
-    ) {
+    if (changed) {
+      // Always emit so connecting/idle views can show live agent stderr.
       this.emit();
     }
   }
@@ -266,6 +418,19 @@ export class AppStore {
     this.state.statusMessage = message;
     this.state.errorMessage = message;
     this.emit();
+  }
+
+  clearError(): void {
+    this.state.errorMessage = null;
+    if (this.state.status === "error") {
+      this.state.status = this.state.sessionId ? "idle" : "connecting";
+      this.state.statusMessage = "";
+    }
+    this.emit();
+  }
+
+  configByCategory(category: string): ParsedConfigOption | undefined {
+    return this.state.configOptions.find((opt) => opt.category === category);
   }
 
   private currentTurn(): ChatTurn | undefined {

@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { loadSettings } from "./settings.ts";
 
 export interface AgentPreset {
   name: string;
@@ -121,6 +122,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function loadCustomAgents(): Map<string, string[]> {
   const result = new Map<string, string[]>();
+  const settings = loadSettings();
+  if (settings.agents) {
+    for (const [key, parts] of Object.entries(settings.agents)) {
+      if (parts.length > 0) {
+        result.set(key, parts);
+      }
+    }
+  }
+
+  // Legacy path still works if settings.agents was empty / unreadable
+  if (result.size > 0) {
+    return result;
+  }
+
   const path = configFilePath();
   if (!existsSync(path)) {
     return result;
